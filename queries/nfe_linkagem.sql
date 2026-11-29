@@ -15,7 +15,10 @@ SELECT
     nep.id_produto,
     nep.notLinkado,
     nep.cfop_xml,
-    nep.codigo_produto_cad
+    nep.codigo_produto_cad,
+    nep.numero_item,
+    nep.cean_produto_ne,
+    nep.codigo_produto_ne
 FROM notas_entrada ne
 LEFT JOIN notas_entrada_produto nep
     ON nep.id_nota_entrada = ne.id
