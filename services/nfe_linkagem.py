@@ -3,7 +3,22 @@ from handlers.db_connection import DatabaseConnection
 from handlers.query_loader import get_etl_query, get_etl_config
 from handlers.log_handler import setup_logger
 from utils.data_transformers import clean_dataframe_nans
-from typing import Dict
+from typing import Dict, Optional
+
+
+def _texto_ou_none(valor) -> Optional[str]:
+    if not isinstance(valor, str):
+        return None
+    valor = valor.strip()
+    return valor or None
+
+
+def _normalizar_cean(valor) -> Optional[str]:
+    valor = _texto_ou_none(valor)
+    if valor is None or valor.upper() == 'SEM GTIN':
+        return None
+    return valor
+
 
 class NfeLinkagemETL:
     def __init__(self, source_config: Dict, target_config: Dict):
@@ -30,6 +45,15 @@ class NfeLinkagemETL:
                 if col in df.columns:
                     df[col] = df[col].astype(str)
 
+            # Texto vindo do XML do fornecedor: sem astype(str), que transformaria
+            # NULL em "None". O G3 grava o literal 'SEM GTIN' no cEAN quando a NF-e
+            # não traz código — vira NULL para o vínculo nota → produto por EAN
+            # exato não casar lixo.
+            if 'cean_produto_ne' in df.columns:
+                df['cean_produto_ne'] = df['cean_produto_ne'].map(_normalizar_cean)
+            if 'codigo_produto_ne' in df.columns:
+                df['codigo_produto_ne'] = df['codigo_produto_ne'].map(_texto_ou_none)
+
             # Colunas numéricas (decimal(20,6) na origem)
             numeric_columns = [
                 'quantidade_produto_ne', 'valor_icms_produto_ne', 'valor_total_produto_ne',
@@ -41,7 +65,7 @@ class NfeLinkagemETL:
                     df[col] = pd.to_numeric(df[col], errors='coerce')
 
             # Colunas inteiras nullable (int unsigned na origem)
-            int_columns = ['id_tipo_pagamento', 'id_produto']
+            int_columns = ['id_tipo_pagamento', 'id_produto', 'numero_item']
             for col in int_columns:
                 if col in df.columns:
                     df[col] = pd.to_numeric(df[col], errors='coerce').round().astype('Int64')
@@ -56,7 +80,8 @@ class NfeLinkagemETL:
                 'valor_icms_produto_ne', 'valor_total_produto_ne', 'valor_unitario_produto_ne',
                 'fator_multiplicativo_ne', 'quantidade_total_produto_fatorado_ne',
                 'valor_unitario_produto_fatorado_ne', 'id_produto', 'not_linkado',
-                'cfop_xml', 'codigo_produto_cad'
+                'cfop_xml', 'codigo_produto_cad', 'numero_item', 'cean_produto_ne',
+                'codigo_produto_ne'
             ]
 
             return clean_dataframe_nans(df[columns])

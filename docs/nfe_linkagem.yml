@@ -114,6 +114,25 @@ columns:
     nullable: false
     description: "Código do produto no catálogo interno. Chave para join com catalogo.produtos e movimentacao_estoque.codigo."
 
+  numero_item:
+    type: integer
+    nullable: true
+    description: "Número do item na NF-e (nItem do XML, 1..N). Identifica o item dentro da nota."
+
+  cean_produto_ne:
+    type: varchar(45)
+    nullable: true
+    description: >
+      EAN/GTIN do item conforme o XML do fornecedor (cEAN). NULL quando a nota
+      não traz código (o G3 grava 'SEM GTIN'; ~7.5% dos itens). Serve para
+      vincular o item a um produto do catálogo por EAN exato. Índice parcial
+      nfe_linkagem_cean_produto_ne_idx.
+
+  codigo_produto_ne:
+    type: varchar(60)
+    nullable: true
+    description: "Código do produto no cadastro do fornecedor (cProd do XML). Não é o código do catálogo interno."
+
   created_at:
     type: timestamp
     nullable: false
