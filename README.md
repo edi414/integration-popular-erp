@@ -5,7 +5,7 @@ Sistema de integração ETL para sincronização de dados entre banco local (Uni
 ## 📁 Estrutura do Projeto
 
 ```
-integration-uniplus-erp/
+integration-popular-erp/
 ├── handlers/           # Manipuladores de conexão e logs
 │   ├── db_connection.py
 │   ├── log_handler.py

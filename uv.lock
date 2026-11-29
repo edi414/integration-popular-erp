@@ -253,7 +253,7 @@ wheels = [
 ]
 
 [[package]]
-name = "integration-uniplus-erp"
+name = "integration-popular-erp"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
