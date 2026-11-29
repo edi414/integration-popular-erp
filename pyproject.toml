@@ -15,7 +15,9 @@ dependencies = [
     "cryptography>=44.0.2",
     "openai>=2.36.0",
     "python-stdnum>=2.2",
-    "sentry-sdk>=3.0.1",
+    "sentry-sdk>=2.0.0,<3",
+    "faiss-cpu>=1.7.4",
+    "numpy>=1.26.0",
 ]
 
 [dependency-groups]
