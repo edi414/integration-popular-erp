@@ -201,3 +201,6 @@ CERTIFICADO MERCADO POPULAR.pfx
 certificado_supermercadopopular.pfx
 .claude
 docs/logs/unico_backfill_checkpoint.txt
+
+# Certificados digitais A1
+*.pfx
