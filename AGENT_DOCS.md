@@ -40,7 +40,7 @@ Registro de todas as NF-e recebidas. Alimentada pelo `NotasFiscaisETL`.
 | `arquivo_xml` | XML completo da NF-e (bytea) |
 | `status_xml` | `"XML Disponível"` ou `"Apenas Resumo"` |
 | `status_processamento` | Ver estados abaixo |
-| `processed` | `'true'` se o XML já foi processado pelo NFeProcessor |
+| `processed` | Não confiável: o `NotasFiscaisETL` sobrescreve com `'0'` a cada execução. Para saber se a nota foi processada, verificar se ela tem itens na `precificacao` |
 
 **Estados de `status_processamento`:**
 - `"Processado Total"` — NF processada completamente
@@ -56,6 +56,7 @@ Itens extraídos dos XMLs das NF-e. Alimentada pelo `NFeProcessorETL` via `NFePa
 | Coluna | Descrição |
 |---|---|
 | `chave_nfe` | Chave da NF-e (FK para `notas_fiscais.chave`) |
+| `numero_item` | Número do item na nota (`nItem` do XML). Chave única: `(chave_nfe, numero_item)`. `NULL` em linhas gravadas antes de 2026-12 |
 | `ean` | EAN do produto **conforme informado pelo fornecedor no XML** (`<cEAN>`) |
 | `ean_trib` | EAN tributado (`<cEANTrib>`) |
 | `descricao` | Descrição do produto conforme fornecedor (`<xProd>`) |
@@ -189,7 +190,7 @@ WHERE documento = '<chave_nfe>';
 1. **`status_xml = "Apenas Resumo"`** — XML não disponível na SEFAZ ainda. O parser não consegue extrair itens sem o XML completo.
 2. **`status_processamento = "Pendente Importação"`** — NF chegou ao banco mas o `NFeProcessorETL` não processou (processo local não rodou, ou XML ainda não estava disponível no momento).
 3. **`status_processamento = "Estoque Atualizado (Preço Pendente)"`** — O ERP deu entrada no estoque via outro caminho (integração direta), mas o fluxo de precificação via XML não completou.
-4. **XML com erro de parse** — O `NFeParser` falhou silenciosamente; a NF fica com `processed = NULL` e não entra na `precificacao`.
+4. **XML com erro de parse ou falha ao gravar** — A nota inteira é desfeita (cabeçalho e itens na mesma transação) e o `NFeProcessorETL` tenta de novo na próxima execução. O erro fica em `logs/nfe_processor_etl.log`.
 
 ### Query para listar NFs pendentes:
 ```sql
