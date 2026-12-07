@@ -91,6 +91,7 @@ class NFeParser:
             
             item = {
                 'chave_nfe': chave,
+                'numero_item': int(det.attrib['nItem']),  # distingue itens iguais na mesma nota
                 'descricao': self._get_text(prod, 'nfe:xProd'),
                 'ean_trib': self._get_text(prod, 'nfe:cEANTrib'),
                 'sale_type': self._get_text(prod, 'nfe:uCom'),
