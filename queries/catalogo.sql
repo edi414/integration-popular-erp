@@ -8,10 +8,11 @@ SELECT
     p.DATA_ULTIMA_VENDA as ultima_venda_at,
     p.DATA_EDICAO as edited_at,
     uc.ultimo_preco_compra as preco_ultima_compra,
-    -- Fonte única do preço de venda: é onde o worker sempre grava e o que o
-    -- caixa vende depois da carga, mesmo sem linha em preco_produto_tipo_pagamento
-    -- (teste de 07/12/2026: Carrinho 354143 a 40,00).
-    ep.VALOR_VENDA_PRINCIPAL as preco_venda,
+    -- Mesma regra do caixa: usa a tabela A VISTA (preco_produto_tipo_pagamento)
+    -- e, sem essa linha, o preço de estoque_produto. Testado em 07/12/2026:
+    -- Havaianas 352490 (tem as duas) cobra 39,99 da A VISTA, não os 30,53 do
+    -- estoque; Carrinho 354143 (sem A VISTA) cobra os 40,00 do estoque.
+    COALESCE(pptp.preco, NULLIF(ep.VALOR_VENDA_PRINCIPAL, 0)) as preco_venda,
     pptp.CUSTO_FINAL as preco_custo,
     uc.fator_multiplicativo as fator_multiplicativo,
     uc.cean_no_fornecedor as cean_no_fornecedor,
