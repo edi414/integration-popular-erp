@@ -8,7 +8,9 @@ SELECT
     p.DATA_ULTIMA_VENDA as ultima_venda_at,
     p.DATA_EDICAO as edited_at,
     uc.ultimo_preco_compra as preco_ultima_compra,
-    pptp.preco as preco_venda,
+    -- Sem linha em preco_produto_tipo_pagamento, o caixa vende pelo preço de
+    -- estoque_produto depois da carga (teste de 07/12/2026: Carrinho a 40,00).
+    COALESCE(pptp.preco, NULLIF(ep.VALOR_VENDA_PRINCIPAL, 0)) as preco_venda,
     pptp.CUSTO_FINAL as preco_custo,
     uc.fator_multiplicativo as fator_multiplicativo,
     uc.cean_no_fornecedor as cean_no_fornecedor,
