@@ -47,21 +47,42 @@ class MariaDBRepository:
             logger.error(f"Erro ao buscar ID do produto EAN {ean}: {str(e)}")
             return None
 
-    def update_price_surgical(self, id_produto: int, new_price: float):
+    def update_price_surgical(self, id_produto: int, new_price: float,
+                              inserir_linha_a_vista: bool | None = None, id_usuario: int | None = None):
         """
-        Atualiza o preço de venda do produto no G3, só com UPDATE.
+        Atualiza o preço de venda do produto no G3.
 
         O preço fica em dois lugares: estoque_produto.VALOR_VENDA_PRINCIPAL e
-        preco_produto_tipo_pagamento.preco (tipo 1, emitente 1). Há produtos
-        sem a linha em preco_produto_tipo_pagamento (90 ativos em 07/12/2026):
-        o UPDATE com INNER JOIN não achava nada, afetava 0 linhas e o preço
-        nunca entrava. Agora a linha de estoque é obrigatória (exatamente 1) e
-        a de preço por tipo de pagamento é atualizada só se existir. Nunca insere.
+        preco_produto_tipo_pagamento.preco (tipo 1, emitente 1, a linha "A VISTA").
+        Há produtos sem a linha A VISTA (87 ativos em 14/12/2026), e sem ela o
+        caixa diz "produto não encontrado" mesmo com preço no estoque.
 
-        As linhas são contadas e travadas (FOR UPDATE) antes do UPDATE, porque o
+        Quando a linha falta e `inserir_linha_a_vista` está ligado
+        (G3_INSERIR_LINHA_A_VISTA), ela é criada como a tela Tabela de Preços
+        cria (vinho 352302, 08/12/2026): preço da pessoa, CUSTO_FINAL copiado do
+        estoque e o resto no default da tabela. A tela só faz esse INSERT; os 94
+        produtos sem a linha em 14/12 já estavam todos em
+        pendentes_de_sincronizacao, e o produto vai ao caixa na próxima
+        sincronização. Desligado, só o estoque é atualizado, como no PR #12.
+
+        A linha nunca nasce do preço que já está no estoque: nesses
+        produtos ele é igual ao custo (a nota grava assim), e criar a linha com
+        ele poria o produto à venda pelo custo.
+
+        As linhas são contadas e travadas (FOR UPDATE) antes de gravar, porque o
         rowcount do MariaDB conta só linhas alteradas: preço igual ao atual dava
-        0 e caía em ROLLBACK como se fosse erro.
+        0 e caía em ROLLBACK como se fosse erro. O índice único `unique_preco`
+        (id_produto, id_emitente, id_tipopagamento) impede a linha duplicada.
         """
+        if inserir_linha_a_vista is None:
+            inserir_linha_a_vista = config.G3_INSERIR_LINHA_A_VISTA
+        if id_usuario is None:
+            id_usuario = config.G3_ID_USUARIO_EDICAO
+
+        if new_price is None or new_price <= 0:
+            logger.warning(f"Preço inválido para ID {id_produto}: {new_price}. Nada gravado.")
+            return False
+
         if not self.connection or not self.connection.is_connected():
             self.connect()
 
@@ -114,14 +135,38 @@ class MariaDBRepository:
                     """,
                     (new_price, id_produto),
                 )
+            elif inserir_linha_a_vista:
+                cursor.execute(
+                    """
+                    INSERT INTO preco_produto_tipo_pagamento
+                        (id_produto, id_emitente, id_tipopagamento, preco, CUSTO_FINAL,
+                         id_usuario_insercao, data_insercao)
+                    SELECT id_produto, 1, 1, %s, CUSTO_FINAL, %s, CURDATE()
+                    FROM estoque_produto
+                    WHERE id_produto = %s AND id_filial = 1 AND ATIVO = 1
+                    """,
+                    (new_price, id_usuario, id_produto),
+                )
+                if cursor.rowcount != 1:
+                    self.connection.rollback()
+                    logger.warning(
+                        f"ROLLBACK: INSERT da linha A VISTA do ID {id_produto} afetou {cursor.rowcount} linhas (esperado 1)."
+                    )
+                    return False
 
             self.connection.commit()
             if n_pptp == 1:
                 logger.info(f"COMMIT: Preço atualizado para ID {id_produto} no MariaDB ({new_price})")
+            elif inserir_linha_a_vista:
+                logger.info(
+                    f"COMMIT: Preço atualizado para ID {id_produto} ({new_price}) e linha A VISTA criada em "
+                    "preco_produto_tipo_pagamento; o produto vai ao caixa na próxima sincronização."
+                )
             else:
                 logger.info(
                     f"COMMIT: Preço atualizado para ID {id_produto} só em estoque_produto ({new_price}); "
-                    "sem linha em preco_produto_tipo_pagamento, precisa de carga manual no PDV."
+                    "sem linha A VISTA em preco_produto_tipo_pagamento, o caixa segue sem vender "
+                    "(G3_INSERIR_LINHA_A_VISTA desligado)."
                 )
             return True
 
