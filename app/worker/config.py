@@ -22,8 +22,12 @@ class Config:
     MARIADB_USER = os.getenv("G3_USER", "root")
     MARIADB_PASSWORD = os.getenv("G3_PASSWORD", "")
     MARIADB_DB = os.getenv("G3_DB", "gtech-gestao")
-    # Usuário gravado em produto.ID_USUARIO_EDICAO nas trocas de GTIN (5 = EDIVALDO)
+    # Usuário gravado em produto.ID_USUARIO_EDICAO nas trocas de GTIN e em
+    # preco_produto_tipo_pagamento.id_usuario_insercao na linha A VISTA (5 = EDIVALDO)
     G3_ID_USUARIO_EDICAO = int(os.getenv("G3_ID_USUARIO_EDICAO", 5))
+    # Cria a linha A VISTA em preco_produto_tipo_pagamento quando ela falta (issue #15).
+    # Desligado por padrão: ligar com G3_INSERIR_LINHA_A_VISTA=1 para o piloto.
+    G3_INSERIR_LINHA_A_VISTA = os.getenv("G3_INSERIR_LINHA_A_VISTA", "") == "1"
 
     # Webhook
     WEBHOOK_URL = os.getenv("WEBHOOK_URL", "https://n8n.supermercadopopular.org/webhook-test/e4eee32b-4e62-471b-858b-65cd58484143")
