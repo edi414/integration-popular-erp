@@ -1,8 +1,17 @@
+from decimal import ROUND_HALF_UP, Decimal
+
 import mysql.connector
 from app.worker.config import config
 from app.worker.utils.logger import get_logger
 
 logger = get_logger()
+
+
+def markup_g3(preco: Decimal, custo: Decimal) -> Decimal | None:
+    """Markup como a tela do G3 grava: (preço / custo − 1) × 100, 3 casas. None sem custo."""
+    if custo <= 0:
+        return None
+    return ((preco / custo - 1) * 100).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 class MariaDBRepository:
     """
@@ -50,28 +59,42 @@ class MariaDBRepository:
     def update_price_surgical(self, id_produto: int, new_price: float,
                               inserir_linha_a_vista: bool | None = None, id_usuario: int | None = None):
         """
-        Atualiza o preço de venda do produto no G3.
+        Atualiza o preço de venda do produto no G3, com o mesmo SQL da tela do ERP.
 
         O preço fica em dois lugares: estoque_produto.VALOR_VENDA_PRINCIPAL e
         preco_produto_tipo_pagamento.preco (tipo 1, emitente 1, a linha "A VISTA").
-        Há produtos sem a linha A VISTA (87 ativos em 14/12/2026), e sem ela o
-        caixa diz "produto não encontrado" mesmo com preço no estoque.
+        Sem a linha A VISTA o caixa diz "produto não encontrado" mesmo com preço no
+        estoque (86 produtos ativos assim em 14/12/2026).
 
-        Quando a linha falta e `inserir_linha_a_vista` está ligado
-        (G3_INSERIR_LINHA_A_VISTA), ela é criada como a tela Tabela de Preços
-        cria (vinho 352302, 08/12/2026): preço da pessoa, CUSTO_FINAL copiado do
-        estoque e o resto no default da tabela. A tela só faz esse INSERT; os 94
-        produtos sem a linha em 14/12 já estavam todos em
-        pendentes_de_sincronizacao, e o produto vai ao caixa na próxima
-        sincronização. Desligado, só o estoque é atualizado, como no PR #12.
+        A sequência copia o que a tela grava, capturado no tráfego do ERP para o
+        banco em 14/12/2026 (Indaiá 354669 e Kit Boneca 354138):
+          1. preco_produto_tipo_pagamento: UPDATE da linha A VISTA (preço, custo,
+             markup, usuário e data de edição) ou, se ela falta, INSERT com
+             usuário e data de inserção;
+          2. CALL proc_atualizar_custo_e_preco_associado(id, 1, 1, custo, preço);
+          3. UPDATE estoque_produto.VALOR_VENDA_PRINCIPAL;
+          4. CALL proc_atualizar_custo_e_preco_associado(id, 1, NULL, custo, preço).
+        O histórico (log_pptp) e a fila dos caixas (pendentes_de_sincronizacao,
+        perfil 0) são gravados por trigger do banco: a tela não manda esses INSERTs
+        e as linhas aparecem do mesmo jeito.
 
-        A linha nunca nasce do preço que já está no estoque: nesses
-        produtos ele é igual ao custo (a nota grava assim), e criar a linha com
-        ele poria o produto à venda pelo custo.
+        O custo é o CUSTO_FINAL do estoque, igual ao da linha A VISTA em todos os
+        22.555 produtos que têm as duas (14/12/2026). Markup = (preço / custo − 1)
+        × 100 com 3 casas, como a tela (19,99 sobre 18,99 → 5,266).
+
+        A tela não salva a linha sem custo. Por isso a linha só é criada com custo
+        > 0 (25 dos 86 produtos sem a linha têm custo 0). No UPDATE, custo 0 não
+        bloqueia, porque 1.906 produtos com a linha A VISTA têm custo 0 e o worker
+        já atualizava o preço deles; nesse caso o markup fica como está.
+
+        A linha nunca nasce do preço que já está no estoque: nesses produtos ele é
+        igual ao custo (a nota grava assim). Só uma resposta de preço cria a linha.
+        A criação fica atrás de G3_INSERIR_LINHA_A_VISTA; desligada, só o estoque é
+        atualizado, como no PR #12.
 
         As linhas são contadas e travadas (FOR UPDATE) antes de gravar, porque o
-        rowcount do MariaDB conta só linhas alteradas: preço igual ao atual dava
-        0 e caía em ROLLBACK como se fosse erro. O índice único `unique_preco`
+        rowcount do MariaDB conta só linhas alteradas: preço igual ao atual dava 0 e
+        caía em ROLLBACK como se fosse erro. O índice único `unique_preco`
         (id_produto, id_emitente, id_tipopagamento) impede a linha duplicada.
         """
         if inserir_linha_a_vista is None:
@@ -82,6 +105,7 @@ class MariaDBRepository:
         if new_price is None or new_price <= 0:
             logger.warning(f"Preço inválido para ID {id_produto}: {new_price}. Nada gravado.")
             return False
+        preco = Decimal(str(new_price))
 
         if not self.connection or not self.connection.is_connected():
             self.connect()
@@ -95,13 +119,13 @@ class MariaDBRepository:
 
             cursor.execute(
                 """
-                SELECT COUNT(*) FROM estoque_produto
+                SELECT COUNT(*), MAX(CUSTO_FINAL) FROM estoque_produto
                 WHERE id_produto = %s AND id_filial = 1 AND ATIVO = 1
                 FOR UPDATE
                 """,
                 (id_produto,),
             )
-            n_estoque = cursor.fetchone()[0]
+            n_estoque, custo = cursor.fetchone()
             cursor.execute(
                 """
                 SELECT COUNT(*) FROM preco_produto_tipo_pagamento
@@ -120,32 +144,38 @@ class MariaDBRepository:
                 )
                 return False
 
-            cursor.execute(
-                """
-                UPDATE estoque_produto SET VALOR_VENDA_PRINCIPAL = %s
-                WHERE id_produto = %s AND id_filial = 1 AND ATIVO = 1
-                """,
-                (new_price, id_produto),
-            )
+            custo = Decimal(str(custo or 0))
+            markup = markup_g3(preco, custo)
+
+            if n_pptp == 0 and inserir_linha_a_vista and markup is None:
+                self.connection.rollback()
+                logger.warning(
+                    f"ROLLBACK: ID {id_produto} sem linha A VISTA e com custo {custo} no estoque. "
+                    "A tela do ERP não salva sem custo; precisa de alguém na Tabela de Preços."
+                )
+                return False
+
             if n_pptp == 1:
                 cursor.execute(
-                    """
-                    UPDATE preco_produto_tipo_pagamento SET preco = %s
+                    f"""
+                    UPDATE preco_produto_tipo_pagamento
+                    SET preco = %s, CUSTO_FINAL = %s, ID_USUARIO_EDICAO = %s, DATA_EDICAO = CURDATE()
+                        {", MARKUP = %s" if markup is not None else ""}
                     WHERE id_produto = %s AND id_tipopagamento = 1 AND id_emitente = 1
                     """,
-                    (new_price, id_produto),
+                    (preco, custo, id_usuario) + ((markup,) if markup is not None else ()) + (id_produto,),
                 )
+                self._preco_associado(cursor, id_produto, 1, custo, preco)
             elif inserir_linha_a_vista:
                 cursor.execute(
                     """
                     INSERT INTO preco_produto_tipo_pagamento
-                        (id_produto, id_emitente, id_tipopagamento, preco, CUSTO_FINAL,
-                         id_usuario_insercao, data_insercao)
-                    SELECT id_produto, 1, 1, %s, CUSTO_FINAL, %s, CURDATE()
-                    FROM estoque_produto
-                    WHERE id_produto = %s AND id_filial = 1 AND ATIVO = 1
+                        (id_produto, id_emitente, id_tipopagamento, preco, preco_atacado,
+                         id_usuario_insercao, data_insercao, id_usuario_edicao, data_edicao,
+                         MARKUP, MARGEM, CUSTO_FINAL, qtd_atacado, comissao)
+                    VALUES (%s, 1, 1, %s, 0, %s, CURDATE(), NULL, NULL, %s, 0, %s, 0, 0)
                     """,
-                    (new_price, id_usuario, id_produto),
+                    (id_produto, preco, id_usuario, markup, custo),
                 )
                 if cursor.rowcount != 1:
                     self.connection.rollback()
@@ -153,18 +183,28 @@ class MariaDBRepository:
                         f"ROLLBACK: INSERT da linha A VISTA do ID {id_produto} afetou {cursor.rowcount} linhas (esperado 1)."
                     )
                     return False
+                self._preco_associado(cursor, id_produto, 1, custo, preco)
+
+            cursor.execute(
+                """
+                UPDATE estoque_produto SET VALOR_VENDA_PRINCIPAL = %s
+                WHERE id_produto = %s AND id_filial = 1 AND ATIVO = 1
+                """,
+                (preco, id_produto),
+            )
+            self._preco_associado(cursor, id_produto, None, custo, preco)
 
             self.connection.commit()
             if n_pptp == 1:
-                logger.info(f"COMMIT: Preço atualizado para ID {id_produto} no MariaDB ({new_price})")
+                logger.info(f"COMMIT: Preço atualizado para ID {id_produto} no MariaDB ({preco})")
             elif inserir_linha_a_vista:
                 logger.info(
-                    f"COMMIT: Preço atualizado para ID {id_produto} ({new_price}) e linha A VISTA criada em "
+                    f"COMMIT: Preço atualizado para ID {id_produto} ({preco}) e linha A VISTA criada em "
                     "preco_produto_tipo_pagamento; o produto vai ao caixa na próxima sincronização."
                 )
             else:
                 logger.info(
-                    f"COMMIT: Preço atualizado para ID {id_produto} só em estoque_produto ({new_price}); "
+                    f"COMMIT: Preço atualizado para ID {id_produto} só em estoque_produto ({preco}); "
                     "sem linha A VISTA em preco_produto_tipo_pagamento, o caixa segue sem vender "
                     "(G3_INSERIR_LINHA_A_VISTA desligado)."
                 )
@@ -176,6 +216,14 @@ class MariaDBRepository:
             return False
         finally:
             cursor.close()
+
+    @staticmethod
+    def _preco_associado(cursor, id_produto: int, id_tipopagamento, custo: Decimal, preco: Decimal):
+        """Mesma chamada que a tela faz depois de gravar: repassa custo e preço aos produtos associados."""
+        cursor.execute(
+            "CALL proc_atualizar_custo_e_preco_associado(%s, 1, %s, %s, %s)",
+            (id_produto, id_tipopagamento, custo, preco),
+        )
 
     def _ensure_connection(self):
         """Garante conexão aberta; levanta erro se não conseguir (usado pelos métodos de GTIN)."""
