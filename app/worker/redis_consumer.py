@@ -9,6 +9,7 @@ from app.worker.config import config
 from app.worker.utils.logger import get_logger, log_event_to_file
 from app.worker.handlers.price_update_handler import handle_price_update
 from app.worker.handlers.gtin_update_handler import handle_gtin_update
+from app.worker.handlers.etiqueta_handler import handle_imprimir_etiqueta
 
 logger = get_logger()
 
@@ -78,6 +79,9 @@ class RedisConsumer:
                             self._notify_webhook(event)
                         elif event_type == "update_gtin":
                             result = handle_gtin_update(event)
+                            self._notify_webhook({**event, **result})
+                        elif event_type == "imprimir_etiqueta":
+                            result = handle_imprimir_etiqueta(event)
                             self._notify_webhook({**event, **result})
                         else:
                             msg = f"Tipo de evento '{event_type}' desconhecido. Mensagem ignorada."
