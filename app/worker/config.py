@@ -29,6 +29,10 @@ class Config:
     # Desligado por padrão: ligar com G3_INSERIR_LINHA_A_VISTA=1 para o piloto.
     G3_INSERIR_LINHA_A_VISTA = os.getenv("G3_INSERIR_LINHA_A_VISTA", "") == "1"
 
+    # ACBrMonitorPLUS que a tela de gôndola do ERP usa para imprimir etiqueta (issue #249)
+    ACBR_ETQ_HOST = os.getenv("ACBR_ETQ_HOST", "127.0.0.1")
+    ACBR_ETQ_PORT = int(os.getenv("ACBR_ETQ_PORT", 5758))
+
     # Webhook
     WEBHOOK_URL = os.getenv("WEBHOOK_URL", "https://n8n.supermercadopopular.org/webhook-test/e4eee32b-4e62-471b-858b-65cd58484143")
 

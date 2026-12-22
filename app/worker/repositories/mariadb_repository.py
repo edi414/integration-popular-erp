@@ -245,6 +245,25 @@ class MariaDBRepository:
         finally:
             cursor.close()
 
+    def get_produto_etiqueta(self, gtin: str):
+        """ID, DESCRICAOPDV, BALANCA, EXCLUIDO e o preço A VISTA (PRECO, ou None) do produto com esse GTIN."""
+        self._ensure_connection()
+        cursor = self.connection.cursor(dictionary=True)
+        try:
+            cursor.execute(
+                """
+                SELECT p.ID, p.DESCRICAOPDV, p.BALANCA, p.EXCLUIDO, pptp.preco AS PRECO
+                FROM produto p
+                LEFT JOIN preco_produto_tipo_pagamento pptp
+                  ON pptp.id_produto = p.ID AND pptp.id_tipopagamento = 1 AND pptp.id_emitente = 1
+                WHERE p.GTIN = %s
+                """,
+                (gtin,),
+            )
+            return cursor.fetchone()
+        finally:
+            cursor.close()
+
     def find_produtos_com_codigo(self, codigo: str, exceto_id: int):
         """Outros produtos que já usam o código em GTIN, EAN ou GTIN_2."""
         self._ensure_connection()
