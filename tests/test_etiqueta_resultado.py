@@ -1,0 +1,33 @@
+import json
+
+from app.worker.redis_consumer import RedisConsumer
+
+
+class FakeRedis:
+    def __init__(self):
+        self.listas, self.ttl = {}, {}
+
+    def lpush(self, chave, valor):
+        self.listas.setdefault(chave, []).insert(0, valor)
+
+    def expire(self, chave, segundos):
+        self.ttl[chave] = segundos
+
+
+def consumer():
+    c = RedisConsumer()
+    c.redis_client = FakeRedis()
+    return c
+
+
+def test_resultado_volta_para_quem_pediu():
+    c = consumer()
+    c._responder_etiqueta({"type": "imprimir_etiqueta", "id_pedido": "abc"}, {"status": "sucesso"})
+    assert [json.loads(v) for v in c.redis_client.listas["etiqueta_resultado:abc"]] == [{"status": "sucesso"}]
+    assert c.redis_client.ttl["etiqueta_resultado:abc"] == 600
+
+
+def test_sem_id_pedido_nao_grava_nada():
+    c = consumer()
+    c._responder_etiqueta({"type": "imprimir_etiqueta"}, {"status": "sucesso"})
+    assert c.redis_client.listas == {}

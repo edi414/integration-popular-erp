@@ -14,6 +14,10 @@ from app.worker.handlers.etiqueta_handler import handle_imprimir_etiqueta
 logger = get_logger()
 
 QUEUE_NAME = "price_updates"
+# Resposta da etiqueta para quem pediu (serviço produtos do dashboard), que espera
+# com BLPOP em etiqueta_resultado:<id_pedido>. Sem id_pedido, só o webhook.
+RESULTADO_ETIQUETA = "etiqueta_resultado:{}"
+RESULTADO_TTL_SEGUNDOS = 600
 
 class RedisConsumer:
     def __init__(self):
@@ -45,6 +49,17 @@ class RedisConsumer:
             logger.info(f"Webhook enviado com sucesso. Status: {response.status_code}")
         except Exception as e:
             logger.error(f"Erro ao enviar webhook: {str(e)}")
+
+    def _responder_etiqueta(self, event: dict, result: dict):
+        id_pedido = event.get("id_pedido")
+        if not id_pedido:
+            return
+        try:
+            chave = RESULTADO_ETIQUETA.format(id_pedido)
+            self.redis_client.lpush(chave, json.dumps(result, ensure_ascii=False))
+            self.redis_client.expire(chave, RESULTADO_TTL_SEGUNDOS)
+        except Exception as e:
+            logger.error(f"Erro ao devolver o resultado da etiqueta {id_pedido}: {str(e)}")
 
     def start_consuming(self):
         """Bloqueia esperando eventos usando BRPOP."""
@@ -82,6 +97,7 @@ class RedisConsumer:
                             self._notify_webhook({**event, **result})
                         elif event_type == "imprimir_etiqueta":
                             result = handle_imprimir_etiqueta(event)
+                            self._responder_etiqueta(event, result)
                             self._notify_webhook({**event, **result})
                         else:
                             msg = f"Tipo de evento '{event_type}' desconhecido. Mensagem ignorada."
