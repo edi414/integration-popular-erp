@@ -18,6 +18,13 @@ QUEUE_NAME = "price_updates"
 # com BLPOP em etiqueta_resultado:<id_pedido>. Sem id_pedido, só o webhook.
 RESULTADO_ETIQUETA = "etiqueta_resultado:{}"
 RESULTADO_TTL_SEGUNDOS = 600
+# BRPOP com timeout=0 numa conexão que caiu em silêncio (rede da loja à noite)
+# espera para sempre: em 23/12/2026 o worker ficou vivo e surdo das 21h às 9h,
+# com uma troca de preço parada na fila. Agora o BRPOP volta a cada 30 s e a
+# leitura do socket estoura em 45 s, o que derruba a conexão morta e cai no
+# reconnect do laço.
+BRPOP_TIMEOUT_SEGUNDOS = 30
+SOCKET_TIMEOUT_SEGUNDOS = 45
 
 class RedisConsumer:
     def __init__(self):
@@ -32,7 +39,11 @@ class RedisConsumer:
                     port=config.REDIS_PORT,
                     db=config.REDIS_DB,
                     password=config.REDIS_PASSWORD,
-                    decode_responses=True # Facilita pegando string direto
+                    decode_responses=True, # Facilita pegando string direto
+                    socket_timeout=SOCKET_TIMEOUT_SEGUNDOS,
+                    socket_connect_timeout=10,
+                    socket_keepalive=True,
+                    health_check_interval=60,
                 )
                 self.redis_client.ping()
                 logger.info(f"Conectado ao Redis com sucesso (Host: {config.REDIS_HOST}:{config.REDIS_PORT}). Escutando fila: '{QUEUE_NAME}'.")
@@ -72,7 +83,7 @@ class RedisConsumer:
             try:
                 # O redis_client garante '0' como infinitivo p/ bloquear e esperar até chegar evento 
                 # Retorna tupla: (nome_da_fila, msg) = brpop("price_updates", 0)
-                result = self.redis_client.brpop(QUEUE_NAME, timeout=0)
+                result = self.redis_client.brpop(QUEUE_NAME, timeout=BRPOP_TIMEOUT_SEGUNDOS)
                 
                 if result:
                     _, data = result

@@ -31,3 +31,22 @@ def test_sem_id_pedido_nao_grava_nada():
     c = consumer()
     c._responder_etiqueta({"type": "imprimir_etiqueta"}, {"status": "sucesso"})
     assert c.redis_client.listas == {}
+
+
+def test_conexao_morta_nao_trava_o_worker(monkeypatch):
+    """23/12/2026: BRPOP com timeout=0 numa conexão morta travou o worker a noite toda."""
+    import app.worker.redis_consumer as rc
+
+    criados = {}
+
+    class RedisFalso:
+        def __init__(self, **kw):
+            criados.update(kw)
+
+        def ping(self):
+            return True
+
+    monkeypatch.setattr(rc.redis, "Redis", RedisFalso)
+    RedisConsumer().connect()
+    assert criados["socket_timeout"] > rc.BRPOP_TIMEOUT_SEGUNDOS > 0
+    assert criados["socket_keepalive"] is True
