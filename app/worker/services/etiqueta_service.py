@@ -42,7 +42,7 @@ CONFIGURACAO = [
 
 @dataclass
 class EtiquetaResult:
-    status: str  # "sucesso" | "rejeitado" | "erro"
+    status: str  # "sucesso" | "previa" | "rejeitado" | "erro"
     motivo: str
     id_produto: int | None = None
     descricao: str | None = None
@@ -118,15 +118,17 @@ class EtiquetaService:
         self.db = db or MariaDBRepository()
         self.acbr = acbr or ACBrClient()
 
-    def imprimir(self, gtin, qtd=1) -> EtiquetaResult:
-        result = self._imprimir(gtin, qtd)
-        msg = f"Etiqueta {gtin} x{qtd}: {result.status.upper()} ({result.motivo})"
+    def imprimir(self, gtin, qtd=1, previa=False) -> EtiquetaResult:
+        """previa=True faz as mesmas leituras e checagens, sem mandar nada à impressora:
+        é o que o agente mostra na confirmação (descrição e preço do G3 na hora)."""
+        result = self._imprimir(gtin, qtd, previa)
+        msg = f"Etiqueta {gtin} x{qtd}{' (prévia)' if previa else ''}: {result.status.upper()} ({result.motivo})"
         level = logging.INFO if result.success else logging.WARNING if result.status == "rejeitado" else logging.ERROR
         logger.log(level, msg)
         log_event_to_file(msg, level=level)
         return result
 
-    def _imprimir(self, gtin, qtd) -> EtiquetaResult:
+    def _imprimir(self, gtin, qtd, previa=False) -> EtiquetaResult:
         if not isinstance(gtin, str) or not gtin.strip().isdigit():
             return EtiquetaResult("rejeitado", "GTIN ausente ou inválido")
         if not isinstance(qtd, int) or isinstance(qtd, bool) or not 1 <= qtd <= QTD_MAXIMA:
@@ -151,6 +153,8 @@ class EtiquetaService:
             return EtiquetaResult("rejeitado", "Produto sem preço à vista", **base)
         preco = Decimal(preco)
         base["preco"] = formatar_preco(preco)
+        if previa:
+            return EtiquetaResult("previa", "Pronta para imprimir", **base)
 
         try:
             self.acbr.enviar(montar_comandos(p["ID"], p["DESCRICAOPDV"], preco, gtin, qtd))

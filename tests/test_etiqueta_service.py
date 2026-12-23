@@ -168,3 +168,15 @@ def test_acbr_fora_do_ar_vira_erro():
 def test_erro_de_banco_vira_erro():
     r = EtiquetaService(FakeRepo(erro=RuntimeError("caiu")), FakeClient()).imprimir("7891050000101")
     assert r.status == "erro" and "banco" in r.motivo
+
+
+def test_previa_traz_preco_do_g3_sem_imprimir():
+    acbr = FakeClient()
+    r = EtiquetaService(FakeRepo(produto()), acbr).imprimir("7891050000101", 2, previa=True)
+    assert r.status == "previa" and r.preco == "R$46,99" and r.qtd == 2
+    assert acbr.enviados == []
+
+
+def test_previa_ja_avisa_a_recusa():
+    r = EtiquetaService(FakeRepo(produto(PRECO=None)), FakeClient()).imprimir("7891050000101", 1, previa=True)
+    assert r.status == "rejeitado" and "sem preço" in r.motivo
