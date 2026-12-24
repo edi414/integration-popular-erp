@@ -50,3 +50,26 @@ def test_conexao_morta_nao_trava_o_worker(monkeypatch):
     RedisConsumer().connect()
     assert criados["socket_timeout"] > rc.BRPOP_TIMEOUT_SEGUNDOS > 0
     assert criados["socket_keepalive"] is True
+
+
+def test_timeout_ao_reconectar_nao_mata_o_worker(monkeypatch):
+    """23/12/2026 17:52: TimeoutError no ping da reconexão escapou do connect() e o processo morreu."""
+    import app.worker.redis_consumer as rc
+
+    tentativas = []
+
+    class RedisFalso:
+        def __init__(self, **kw):
+            pass
+
+        def ping(self):
+            tentativas.append(1)
+            if len(tentativas) < 3:
+                raise rc.redis.exceptions.TimeoutError("Timeout connecting to server")
+            return True
+
+    monkeypatch.setattr(rc.redis, "Redis", RedisFalso)
+    monkeypatch.setattr(rc.time, "sleep", lambda s: None)
+    c = RedisConsumer()
+    c.connect()
+    assert len(tentativas) == 3 and c.redis_client is not None
