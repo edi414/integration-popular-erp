@@ -74,7 +74,7 @@ def test_loop_do_worker_bate_o_sinal(monkeypatch):
     class RedisFalso:
         voltas = 0
 
-        def brpop(self, *a, **k):
+        def blmove(self, *a, **k):
             RedisFalso.voltas += 1
             if RedisFalso.voltas > 3:
                 raise Parar
@@ -86,4 +86,4 @@ def test_loop_do_worker_bate_o_sinal(monkeypatch):
         c.start_consuming()
     except Parar:
         pass
-    assert len(batidas) == 4  # uma por volta do BRPOP
+    assert len(batidas) == 4  # uma por volta do BLMOVE
