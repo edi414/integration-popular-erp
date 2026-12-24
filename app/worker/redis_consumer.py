@@ -48,7 +48,10 @@ class RedisConsumer:
                 self.redis_client.ping()
                 logger.info(f"Conectado ao Redis com sucesso (Host: {config.REDIS_HOST}:{config.REDIS_PORT}). Escutando fila: '{QUEUE_NAME}'.")
                 break
-            except redis.exceptions.ConnectionError as e:
+            # TimeoutError não é subclasse de ConnectionError no redis-py: em
+            # 23/12/2026 17:52 um timeout de conexão (rede da loja oscilou) matou
+            # o worker, e a fila ficou parada até o dia seguinte.
+            except (redis.exceptions.RedisError, OSError) as e:
                 logger.error(f"Não foi possível conectar ao Redis. Retentando em 5 segundos... Erro: {str(e)}")
                 time.sleep(5)
 
