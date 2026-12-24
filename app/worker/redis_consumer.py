@@ -26,6 +26,11 @@ RESULTADO_TTL_SEGUNDOS = 600
 # reconnect do laço.
 BRPOP_TIMEOUT_SEGUNDOS = 30
 SOCKET_TIMEOUT_SEGUNDOS = 45
+# Fila confiável (24/12/2026): o evento fica em PROCESSANDO até ser aplicado.
+PROCESSANDO = "price_updates:processando"
+TENTATIVAS = "price_updates:tentativas"
+FALHAS = "price_updates:falhas"
+MAX_TENTATIVAS = 3
 
 class RedisConsumer:
     def __init__(self):
@@ -48,6 +53,7 @@ class RedisConsumer:
                     health_check_interval=60,
                 )
                 self.redis_client.ping()
+                self.recuperar_em_processamento()
                 logger.info(f"Conectado ao Redis com sucesso (Host: {config.REDIS_HOST}:{config.REDIS_PORT}). Escutando fila: '{QUEUE_NAME}'.")
                 break
             # TimeoutError não é subclasse de ConnectionError no redis-py: em
@@ -77,8 +83,80 @@ class RedisConsumer:
         except Exception as e:
             logger.error(f"Erro ao devolver o resultado da etiqueta {id_pedido}: {str(e)}")
 
+    def recuperar_em_processamento(self) -> int:
+        """Devolve à fila o que ficou em PROCESSANDO: o worker morreu, foi morto
+        pelo supervisor ou a conexão caiu entre o Redis entregar o evento e o
+        worker receber. Roda a cada conexão (há um worker só).
+
+        - Etiqueta recuperada é descartada: quem pediu esperou no máximo 30 s
+          e já respondeu "não respondeu"; imprimir agora seria etiqueta repetida.
+        - Evento que já voltou MAX_TENTATIVAS vezes vai para FALHAS, para um
+          evento que derruba o worker não travar a fila para sempre.
+        Trocar preço ou código de novo dá o mesmo resultado."""
+        devolvidos = 0
+        while True:
+            data = self.redis_client.lmove(PROCESSANDO, QUEUE_NAME, "LEFT", "RIGHT")
+            if data is None:
+                return devolvidos
+            try:
+                tipo = json.loads(data).get("type")
+            except (ValueError, AttributeError):
+                tipo = None
+            if tipo == "imprimir_etiqueta":
+                self.redis_client.lrem(QUEUE_NAME, -1, data)
+                logger.warning(f"Etiqueta recuperada descartada (pedido antigo): {data}")
+                continue
+            tentativas = self.redis_client.hincrby(TENTATIVAS, data, 1)
+            if tentativas > MAX_TENTATIVAS:
+                self.redis_client.lrem(QUEUE_NAME, -1, data)
+                self.redis_client.lpush(FALHAS, data)
+                self.redis_client.hdel(TENTATIVAS, data)
+                logger.error(f"Evento voltou {MAX_TENTATIVAS} vezes e foi para {FALHAS}: {data}")
+                log_event_to_file(f"Evento movido para {FALHAS}: {data}", level=logging.ERROR)
+                continue
+            devolvidos += 1
+            logger.warning(f"Evento recuperado de {PROCESSANDO} (tentativa {tentativas}): {data}")
+
+    def _processar(self, data: str) -> None:
+        """Aplica um evento. Erro do handler é registrado e o evento sai da fila
+        (não volta): só morte/travamento do worker deixa evento em PROCESSANDO."""
+        try:
+            event = json.loads(data)
+            # Se o n8n ou o script mandarem uma string JSON dentro de outra string, tratamos aqui
+            if isinstance(event, str):
+                event = json.loads(event)
+        except json.JSONDecodeError:
+            msg = f"Falha ao desserializar JSON recebido do Redis: {data}"
+            logger.error(msg)
+            log_event_to_file(msg, level=logging.ERROR)
+            return
+
+        logger.info("Evento recebido enfileirado no Redis. Iniciando rotina.")
+        event_type = event.get("type") if isinstance(event, dict) else None
+        try:
+            if event_type == "update_price":
+                handle_price_update(event)
+                self._notify_webhook(event)
+            elif event_type == "update_gtin":
+                result = handle_gtin_update(event)
+                self._notify_webhook({**event, **result})
+            elif event_type == "imprimir_etiqueta":
+                result = handle_imprimir_etiqueta(event)
+                self._responder_etiqueta(event, result)
+                self._notify_webhook({**event, **result})
+            else:
+                msg = f"Tipo de evento '{event_type}' desconhecido. Mensagem ignorada."
+                logger.warning(msg)
+                log_event_to_file(msg, level=logging.WARNING)
+        except Exception:
+            msg = f"Erro ao processar evento {data}:\n{format_exc()}"
+            logger.error(msg)
+            log_event_to_file(msg, level=logging.ERROR)
+
     def start_consuming(self):
-        """Bloqueia esperando eventos usando BRPOP."""
+        """Fila confiável: BLMOVE leva o evento para PROCESSANDO, e ele só sai
+        de lá depois de aplicado. Se o worker morrer ou travar no meio, a
+        próxima conexão devolve o evento à fila (recuperar_em_processamento)."""
         if not self.redis_client:
             self.connect()
 
@@ -87,45 +165,15 @@ class RedisConsumer:
         while True:
             sinal_de_vida.bater()
             try:
-                # O redis_client garante '0' como infinitivo p/ bloquear e esperar até chegar evento 
-                # Retorna tupla: (nome_da_fila, msg) = brpop("price_updates", 0)
-                result = self.redis_client.brpop(QUEUE_NAME, timeout=BRPOP_TIMEOUT_SEGUNDOS)
-                
-                if result:
-                    _, data = result
-                    
-                    try:
-                        event = json.loads(data)
-                        
-                        # Se o n8n ou o script mandarem uma string JSON dentro de outra string, tratamos aqui
-                        if isinstance(event, str):
-                            event = json.loads(event)
-                            
-                        logger.info("Evento recebido enfileirado no Redis. Iniciando rotina.")
-
-                        # Simples roteador:
-                        event_type = event.get("type")
-                        
-                        if event_type == "update_price":
-                            handle_price_update(event)
-                            self._notify_webhook(event)
-                        elif event_type == "update_gtin":
-                            result = handle_gtin_update(event)
-                            self._notify_webhook({**event, **result})
-                        elif event_type == "imprimir_etiqueta":
-                            result = handle_imprimir_etiqueta(event)
-                            self._responder_etiqueta(event, result)
-                            self._notify_webhook({**event, **result})
-                        else:
-                            msg = f"Tipo de evento '{event_type}' desconhecido. Mensagem ignorada."
-                            logger.warning(msg)
-                            log_event_to_file(msg, level=logging.WARNING)
-
-                    except json.JSONDecodeError:
-                        msg = f"Falha ao desserializar JSON recebido do Redis: {data}"
-                        logger.error(msg)
-                        log_event_to_file(msg, level=logging.ERROR)
-            
+                # Mesma ordem do BRPOP de antes: os produtores fazem LPUSH, o
+                # worker tira da direita (o mais antigo primeiro).
+                data = self.redis_client.blmove(
+                    QUEUE_NAME, PROCESSANDO, BRPOP_TIMEOUT_SEGUNDOS, "RIGHT", "LEFT"
+                )
+                if data is not None:
+                    self._processar(data)
+                    self.redis_client.lrem(PROCESSANDO, 1, data)
+                    self.redis_client.hdel(TENTATIVAS, data)
             except Exception as e:
                 logger.error(f"Erro fatal no loop do RedisConsumer:\n{format_exc()}")
                 log_event_to_file(f"Erro fatal tentando ler a fila. Reconectando ao Redis... \n{str(e)}", level=logging.ERROR)

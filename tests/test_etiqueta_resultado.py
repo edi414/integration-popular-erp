@@ -46,6 +46,9 @@ def test_conexao_morta_nao_trava_o_worker(monkeypatch):
         def ping(self):
             return True
 
+        def lmove(self, *a):
+            return None
+
     monkeypatch.setattr(rc.redis, "Redis", RedisFalso)
     RedisConsumer().connect()
     assert criados["socket_timeout"] > rc.BRPOP_TIMEOUT_SEGUNDOS > 0
@@ -67,6 +70,9 @@ def test_timeout_ao_reconectar_nao_mata_o_worker(monkeypatch):
             if len(tentativas) < 3:
                 raise rc.redis.exceptions.TimeoutError("Timeout connecting to server")
             return True
+
+        def lmove(self, *a):
+            return None
 
     monkeypatch.setattr(rc.redis, "Redis", RedisFalso)
     monkeypatch.setattr(rc.time, "sleep", lambda s: None)

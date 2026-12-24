@@ -24,9 +24,9 @@ from app.worker.utils import sinal_de_vida
 
 RAIZ = Path(__file__).resolve().parents[2]
 COMANDO = [sys.executable, "-u", "-m", "app.worker.worker"]
-# O loop bate a cada 30 s no máximo (BRPOP) e cada evento leva segundos; 5 min
-# parado é travamento, não trabalho lento.
-TRAVADO_SEGUNDOS = 300
+# O loop bate a cada 30 s no máximo (BLMOVE) e um evento leva segundos: o G3 é
+# local, o ACBr desiste em 15 s, o webhook em 10 s. 2 min parado é travamento.
+TRAVADO_SEGUNDOS = 120
 VERIFICAR_SEGUNDOS = 15
 ESPERA_RELIGAR_SEGUNDOS = 10
 
