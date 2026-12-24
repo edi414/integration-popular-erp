@@ -7,6 +7,7 @@ from traceback import format_exc
 
 from app.worker.config import config
 from app.worker.utils.logger import get_logger, log_event_to_file
+from app.worker.utils import sinal_de_vida
 from app.worker.handlers.price_update_handler import handle_price_update
 from app.worker.handlers.gtin_update_handler import handle_gtin_update
 from app.worker.handlers.etiqueta_handler import handle_imprimir_etiqueta
@@ -33,6 +34,7 @@ class RedisConsumer:
     def connect(self):
         """Conecta no Redis."""
         while True:
+            sinal_de_vida.bater()  # sem rede ainda é vida: religar não resolve
             try:
                 self.redis_client = redis.Redis(
                     host=config.REDIS_HOST,
@@ -83,6 +85,7 @@ class RedisConsumer:
         logger.info("Worker pronto. Aguardando eventos de n8n...")
 
         while True:
+            sinal_de_vida.bater()
             try:
                 # O redis_client garante '0' como infinitivo p/ bloquear e esperar até chegar evento 
                 # Retorna tupla: (nome_da_fila, msg) = brpop("price_updates", 0)
