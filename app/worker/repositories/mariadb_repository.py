@@ -55,6 +55,22 @@ class MariaDBRepository:
         except Exception as e:
             logger.error(f"Erro ao buscar ID do produto EAN {ean}: {str(e)}")
             return None
+        finally:
+            self._fim_da_leitura()
+
+    def _fim_da_leitura(self):
+        """Termina a transação que o SELECT abriu.
+
+        Com autocommit desligado e o G3 em REPEATABLE READ, o primeiro SELECT abre
+        uma transação e as leituras seguintes veem o banco como estava naquele
+        instante, até um COMMIT ou ROLLBACK. Sem isto a conexão da etiqueta ficava
+        com a foto da primeira leitura do dia: em 26/12/2026 a Coca-Cola foi para
+        R$ 11,99 às 12:39 e a etiqueta das 12:41 saiu a R$ 9,99.
+        """
+        try:
+            self.connection.rollback()
+        except Exception as e:
+            logger.warning(f"Falha ao encerrar a leitura no MariaDB: {e}")
 
     def update_price_surgical(self, id_produto: int, new_price: float,
                               inserir_linha_a_vista: bool | None = None, id_usuario: int | None = None):
@@ -244,6 +260,7 @@ class MariaDBRepository:
             return cursor.fetchone()
         finally:
             cursor.close()
+            self._fim_da_leitura()
 
     def get_produto_etiqueta(self, gtin: str):
         """ID, DESCRICAOPDV, BALANCA, EXCLUIDO e o preço A VISTA (PRECO, ou None) do produto com esse GTIN."""
@@ -263,6 +280,7 @@ class MariaDBRepository:
             return cursor.fetchone()
         finally:
             cursor.close()
+            self._fim_da_leitura()
 
     def find_produtos_com_codigo(self, codigo: str, exceto_id: int):
         """Outros produtos que já usam o código em GTIN, EAN ou GTIN_2."""
@@ -279,6 +297,7 @@ class MariaDBRepository:
             return cursor.fetchall()
         finally:
             cursor.close()
+            self._fim_da_leitura()
 
     def update_gtin_surgical(self, id_produto: int, gtin_atual: str, gtin_novo: str, id_usuario_edicao: int) -> bool:
         """
