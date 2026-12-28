@@ -171,7 +171,8 @@ class DatabaseConnection:
             self.disconnect()
             
     def upsert(self, table_name: str, data: Union[pd.DataFrame, Dict], 
-               unique_columns: List[str], schema: str = 'public', batch_size: int = 1000) -> None:
+               unique_columns: List[str], schema: str = 'public', batch_size: int = 1000,
+               keep_existing: List[str] = ()) -> None:
         """
         Perform an upsert operation (INSERT ... ON CONFLICT DO UPDATE) in batches.
         
@@ -181,6 +182,9 @@ class DatabaseConnection:
             unique_columns: List of columns that form the unique constraint
             schema: Database schema name
             batch_size: Number of records per batch
+            keep_existing: columns where an incoming NULL must not erase the stored value
+                (Postgres only). The G3 monitor sends the note header empty for most notes
+                since mar/2026; without this, every run would wipe the header filled from the XML.
         """
         if isinstance(data, pd.DataFrame):
             data = data.to_dict('records')
@@ -202,7 +206,10 @@ class DatabaseConnection:
                     # Build the ON CONFLICT clause
                     conflict_columns = ','.join(unique_columns)
                     update_columns = [col for col in columns if col not in unique_columns]
-                    update_set = ','.join([f"{col} = EXCLUDED.{col}" for col in update_columns])
+                    update_set = ','.join([
+                        f"{col} = COALESCE(EXCLUDED.{col}, {table_name}.{col})" if col in keep_existing
+                        else f"{col} = EXCLUDED.{col}"
+                        for col in update_columns])
                     
                     # Prepare the query
                     query = f"""
