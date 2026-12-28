@@ -8,6 +8,12 @@ from handlers.nfe_handler import NFeHandler
 from utils.data_transformers import clean_dataframe_nans
 from typing import Dict
 
+# Cabeçalho da nota: o monitor do G3 o manda vazio na maioria das notas desde mar/2026.
+# Vazio vira NULL e o upsert não apaga o que o XML já preencheu (fill_header_from_xml).
+CABECALHO_TEXTO = ['codigo', 'fornecedor', 'cpnj_cpf', 'natureza_operacao']
+CABECALHO = ['data_emissao', 'valor', *CABECALHO_TEXTO]
+
+
 class NotasFiscaisETL:
     def __init__(self, source_config: Dict, target_config: Dict):
         self.source_connection = DatabaseConnection(source_config)
@@ -46,6 +52,12 @@ class NotasFiscaisETL:
             # Conversão Numérica
             if 'valor' in df.columns:
                 df['valor'] = pd.to_numeric(df['valor'], errors='coerce')
+                # vNF vazio no monitor do G3 vira 0 no CAST do MySQL: é "sem valor", não nota de R$ 0.
+                df.loc[df['valor'] <= 0, 'valor'] = None
+
+            for col in CABECALHO_TEXTO:
+                if col in df.columns:
+                    df[col] = df[col].where(df[col].astype(str).str.strip() != '', None)
             
             # Conversão de Timestamp
             timestamp_cols = ['data_emissao', 'data_inclusao']
@@ -119,6 +131,25 @@ class NotasFiscaisETL:
         except Exception as e:
             self.logger.error(f"Erro na rotina de download condicional: {str(e)}")
 
+    def fill_header_from_xml(self) -> int:
+        """Completa data, número, fornecedor, CNPJ, valor e natureza a partir do XML nas
+        notas em que o monitor do G3 veio vazio. Só preenche campo vazio."""
+        try:
+            self.target_connection.connect()
+            with self.target_connection.connection.cursor() as cursor:
+                cursor.execute(load_query_from_file('xml_header_fill.sql'))
+                n = cursor.rowcount
+            self.target_connection.connection.commit()
+            self.logger.info(f"Cabeçalho preenchido a partir do XML em {n} notas")
+            return n
+        except Exception as e:
+            self.logger.error(f"Erro ao preencher cabeçalho pelo XML: {str(e)}")
+            if self.target_connection.connection:
+                self.target_connection.connection.rollback()
+            return 0
+        finally:
+            self.target_connection.disconnect()
+
     def load_data(self, df: pd.DataFrame) -> None:
         try:
             config = get_etl_config('notas_fiscais')
@@ -130,7 +161,8 @@ class NotasFiscaisETL:
                 table_name=table_name,
                 data=df,
                 unique_columns=['chave'],
-                schema=schema
+                schema=schema,
+                keep_existing=CABECALHO,
             )
         except Exception as e:
             self.logger.error(f"Erro na carga de dados (Upsert): {str(e)}")
@@ -150,6 +182,7 @@ class NotasFiscaisETL:
             
             # Aciona o download apenas para o que é condicionalmente necessário
             self.download_missing_xmls()
+            self.fill_header_from_xml()
             
             self.logger.info("Processo ETL de Notas Fiscais finalizado.")
             
